@@ -59,6 +59,12 @@ const int pirPins[4] = {33, 32, 34, 35};
 const int ledPins[6] = {
   7, 11, 12, 13, 14, 15
 };
+bool corridorLedRequested[6] = {false};
+bool corridorLedBlink[6] = {false};
+
+bool blinkState = false;
+unsigned long lastBlinkTime = 0;
+const unsigned long BLINK_INTERVAL = 500;
 
 // Building locations
 const char* locations[10] = {
@@ -138,19 +144,30 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     "Corridor_4", "Corridor_5", "Corridor_6"
   };
 
-  for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 6; i++) {
+
+    corridorLedRequested[i] = false;
+    corridorLedBlink[i] = false;
 
     if (leds.containsKey(corridorNames[i])) {
+      corridorLedRequested[i] = leds[corridorNames[i]];
+    }
+  }
 
-      bool ledState = leds[corridorNames[i]];
+  JsonArray blinkList = doc["blink"].as<JsonArray>();
 
-      mcp.digitalWrite(
-        ledPins[i],
-        ledState ? HIGH : LOW
-      );
+  if (!blinkList.isNull()) {
 
-      Serial.print(corridorNames[i]);
-      Serial.println(ledState ? " ON" : " OFF");
+    for (JsonVariant item : blinkList) {
+
+      const char* blinkCorridor = item.as<const char*>();
+
+      for (int i = 0; i < 6; i++) {
+
+        if (strcmp(blinkCorridor, corridorNames[i]) == 0) {
+          corridorLedBlink[i] = true;
+        }
+      }
     }
   }
 
@@ -173,6 +190,34 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   }
 
   Serial.println("LED commands applied successfully!");
+}
+
+void updateCorridorLeds() {
+
+  unsigned long currentTime = millis();
+
+  if (currentTime - lastBlinkTime >= BLINK_INTERVAL) {
+    lastBlinkTime = currentTime;
+    blinkState = !blinkState;
+  }
+
+  for (int i = 0; i < 6; i++) {
+
+    if (!corridorLedRequested[i]) {
+      mcp.digitalWrite(ledPins[i], LOW);
+    }
+
+    else if (corridorLedBlink[i]) {
+      mcp.digitalWrite(
+        ledPins[i],
+        blinkState ? HIGH : LOW
+      );
+    }
+
+    else {
+      mcp.digitalWrite(ledPins[i], HIGH);
+    }
+  }
 }
 
 // Connect to MQTT broker
@@ -353,12 +398,19 @@ void loop() {
 
     publishLocationData(i);
 
-    mqttClient.loop();
+        mqttClient.loop();
+    updateCorridorLeds();
 
     delay(100);
   }
 
   Serial.println("\n========== NEXT READING CYCLE ==========\n");
 
-  delay(3000);
+    unsigned long waitStart = millis();
+
+  while (millis() - waitStart < 3000) {
+    mqttClient.loop();
+    updateCorridorLeds();
+    delay(10);
+  }
 }
