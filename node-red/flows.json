@@ -1,0 +1,773 @@
+[
+    {
+        "id": "322b10a72e7076f4",
+        "type": "tab",
+        "label": "Flow 1",
+        "disabled": false,
+        "info": "",
+        "env": []
+    },
+    {
+        "id": "e48fffd8862d65f1",
+        "type": "mqtt in",
+        "z": "322b10a72e7076f4",
+        "name": "",
+        "topic": "fire-evacuation/smart-evacuation-system/telemetry",
+        "qos": "0",
+        "datatype": "auto-detect",
+        "broker": "34e6a02f1d89e670",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 270,
+        "y": 80,
+        "wires": [
+            [
+                "0010d28e7335b8bb"
+            ]
+        ]
+    },
+    {
+        "id": "af580c9b3b30118e",
+        "type": "function",
+        "z": "322b10a72e7076f4",
+        "name": "Receive & Validate Sensor Data",
+        "func": "function rejected(reason) {\n    node.warn(reason);\n    return { topic: \"maintenance/invalid\", payload: { type: \"INVALID_MESSAGE\", reason, timestamp: Date.now() } };\n}\nconst data = msg.payload;\n\n// 1. Check message format\nif (!data || typeof data !== \"object\" || Array.isArray(data)) {\n    node.warn(\"Invalid message format\");\n    return null;\n}\n\n// 2. Allowed building locations\nconst allowedLocations = [\n    \"Room_A\", \"Room_B\", \"Room_C\", \"Room_D\",\n    \"Corridor_1\", \"Corridor_2\", \"Corridor_3\",\n    \"Corridor_4\", \"Corridor_5\", \"Corridor_6\"\n];\n\n// 3. Validate location\nif (!allowedLocations.includes(data.locationId)) {\n    node.warn(\"Unknown location: \" + data.locationId);\n    return [null, rejected(\"Unknown location: \" + data.locationId)];\n}\n\n// 4. Validate required fields\nconst faultReasons = [];\n\nif (typeof data.smokeDetected !== \"boolean\") {\n    faultReasons.push(\"Invalid smoke sensor reading\");\n    data.smokeDetected = null;\n}\nif (typeof data.deviceId !== \"string\" || data.deviceId.trim() === \"\") {\n    faultReasons.push(\"Invalid deviceId\");\n}\nif (!Number.isFinite(data.uptimeMs) || data.uptimeMs < 0) {\n    faultReasons.push(\"Invalid uptimeMs\");\n}\n\n// 5. Validate DHT22 readings\n// Any missing, null, or invalid reading means FAULT\n\nconst validTemperature =\n    typeof data.temperatureC === \"number\" &&\n    Number.isFinite(data.temperatureC) &&\n    data.temperatureC >= -40 &&\n    data.temperatureC <= 80;\n\n// humidity is required: missing or null => FAULT\nconst validHumidity =\n    typeof data.humidity === \"number\" &&\n    Number.isFinite(data.humidity) &&\n    data.humidity >= 0 &&\n    data.humidity <= 100;\n\n// Build fault reasons\n\nif (!validTemperature) {\n    faultReasons.push(\"DHT22 temperature reading failed\");\n}\n\nif (!validHumidity) {\n    faultReasons.push(\"DHT22 humidity reading failed\");\n}\n\n// 6. Validate presence\n// null is allowed for corridors\n\nif (\n    data.presenceDetected !== null &&\n    typeof data.presenceDetected !== \"boolean\"\n) {\n    node.warn(\"Invalid presence data\");\n    data.presenceDetected = null;\n}\n\n// 7. Get existing location states\nconst states = global.get(\"locationStates\") || {};\nconst previousState = states[data.locationId] || {};\n\nconst now = Date.now();\nconst hasFault = faultReasons.length > 0;\n\n// 8. Handle maintenance alert transitions\nlet alertMsg = null;\n\nif (hasFault && !previousState.activeFault) {\n\n    // New fault: send one ACTIVE alert\n    const reason = faultReasons.join(\"; \");\n\n    alertMsg = {\n        topic: \"maintenance/alert\",\n        payload: {\n            type: \"MAINTENANCE_ALERT\",\n            locationId: data.locationId,\n            status: \"ACTIVE\",\n            reason: reason,\n            timestamp: now\n        }\n    };\n\n} else if (!hasFault && previousState.activeFault) {\n\n    // Fault fixed: send one CLEARED alert\n    alertMsg = {\n        topic: \"maintenance/alert\",\n        payload: {\n            type: \"MAINTENANCE_ALERT\",\n            locationId: data.locationId,\n            status: \"CLEARED\",\n            reason: previousState.activeFault.reason,\n            timestamp: now\n        }\n    };\n}\n\n// 9. Update location state\nconst locationState = {\n    ...previousState,\n\n    deviceId: data.deviceId,\n    locationId: data.locationId,\n    smokeDetected: data.smokeDetected,\n    temperatureC: data.temperatureC,\n    humidity: data.humidity,\n    presenceDetected: data.presenceDetected,\n    uptimeMs: data.uptimeMs,\n\n    lastSeen: now,\n    lastValidAt: hasFault ? (previousState.lastValidAt || null) : now,\n    connectionStatus: \"ONLINE\",\n\n    hazardStatus: hasFault ? \"FAULT\" :\n        (previousState.hazardStatus === \"FAULT\" ? \"UNKNOWN\" :\n            previousState.hazardStatus),\n\n    faultReason: hasFault ? faultReasons.join(\"; \") : null,\n\n    activeFault: hasFault\n        ? { reason: faultReasons.join(\"; \") }\n        : null\n};\n\n// 10. Save updated state\nstates[data.locationId] = locationState;\nglobal.set(\"locationStates\", states);\n\n// 11. Send updated state through output 1\nconst stateMsg = {\n    ...msg,\n    payload: locationState\n};\n\n// Output 1 = Location state\n// Output 2 = Maintenance alert (or null)\nreturn [stateMsg, alertMsg];\n",
+        "outputs": 2,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 850,
+        "y": 80,
+        "wires": [
+            [
+                "ea94725681785276"
+            ],
+            [
+                "4693885293b07923",
+                "38b322d3df6d9b8a"
+            ]
+        ]
+    },
+    {
+        "id": "deea4f56b1dcd537",
+        "type": "inject",
+        "z": "322b10a72e7076f4",
+        "name": "",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "30",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 210,
+        "y": 200,
+        "wires": [
+            [
+                "96bee213247b27f3"
+            ]
+        ]
+    },
+    {
+        "id": "96bee213247b27f3",
+        "type": "function",
+        "z": "322b10a72e7076f4",
+        "name": "Check Location Heartbeat",
+        "func": "\nconst locationIds = [\n    \"Room_A\", \"Room_B\", \"Room_C\", \"Room_D\",\n    \"Corridor_1\", \"Corridor_2\", \"Corridor_3\",\n    \"Corridor_4\", \"Corridor_5\", \"Corridor_6\"\n];\n\nconst states = global.get(\"locationStates\") || {};\n\nconst TIMEOUT =  60000;\nconst now = Date.now();\n\nconst updatedStates = {};\nconst alerts = [];\n\nfor (const id of locationIds) {\n\n    const location = { ...(states[id] || {}) };\n\n    location.locationId = id;\n\n    // 1. Check whether data was ever received\n    const hasLastSeen =\n        typeof location.lastSeen === \"number\" &&\n        Number.isFinite(location.lastSeen);\n\n    let isOffline = true;\n    let reason = \"No telemetry received yet\";\n\n    if (hasLastSeen) {\n\n        const elapsed = now - location.lastSeen;\n\n        location.secondsSinceLastSeen =\n            Math.floor(elapsed / 1000);\n\n        isOffline = elapsed > TIMEOUT;\n\n        reason = `No sensor data received for more than ${TIMEOUT / 1000} seconds`;\n\n    } else {\n        location.secondsSinceLastSeen = null;\n    }\n    const boot = context.get(\"boot\") || now;\n    context.set(\"boot\", boot);\n\n    // 2. Handle disconnection\n    if (isOffline) {\n\n        location.connectionStatus = \"OFFLINE\";\n        location.hazardStatus = \"UNKNOWN\";\n\n        // Send alert only once\n        if (!location.activeConnectionAlert && (hasLastSeen || now - boot > TIMEOUT)) {\n\n            alerts.push({\n                topic: \"maintenance/connection\",\n                payload: {\n                    type: \"CONNECTION_ALERT\",\n                    locationId: id,\n                    status: \"ACTIVE\",\n                    reason: reason,\n                    timestamp: now\n                }\n            });\n\n            location.activeConnectionAlert = {\n                reason: reason\n            };\n        }\n\n    } else {\n\n        location.connectionStatus = \"ONLINE\";\n\n        // Connection returned: clear previous alert\n        if (location.activeConnectionAlert) {\n\n            alerts.push({\n                topic: \"maintenance/connection\",\n                payload: {\n                    type: \"CONNECTION_ALERT\",\n                    locationId: id,\n                    status: \"CLEARED\",\n                    reason: location.activeConnectionAlert.reason,\n                    timestamp: now\n                }\n            });\n\n            location.activeConnectionAlert = null;\n        }\n    }\n\n    // 3. Preserve other location information\n    updatedStates[id] = location;\n}\n\n// 4. Save all updated states\nglobal.set(\"locationStates\", updatedStates);\n\n// 5. Output 1: Updated location states\nconst stateMsg = {\n    payload: updatedStates\n};\n\n// Output 2: Connection alerts\nreturn [stateMsg, alerts];\n",
+        "outputs": 2,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 490,
+        "y": 200,
+        "wires": [
+            [
+                "ea94725681785276"
+            ],
+            [
+                "4693885293b07923",
+                "38b322d3df6d9b8a"
+            ]
+        ]
+    },
+    {
+        "id": "bed20a756ba5272a",
+        "type": "debug",
+        "z": "322b10a72e7076f4",
+        "name": "Corridor Leds",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 1000,
+        "y": 300,
+        "wires": []
+    },
+    {
+        "id": "ea94725681785276",
+        "type": "function",
+        "z": "322b10a72e7076f4",
+        "name": "Detect Fire & Hazardous Locations",
+        "func": "\nconst states = global.get(\"locationStates\") || {};\n\nconst TEMP_THRESHOLD = 50;\nconst TIMEOUT =  60000;\nconst now = Date.now();\n\nconst updatedStates = {};\n\nfor (const id of Object.keys(states)) {\n\n    const location = { ...states[id] };\n\n    // 1. Check connection status\n    const hasLastSeen =\n        typeof location.lastSeen === \"number\" &&\n        Number.isFinite(location.lastSeen);\n\n    const isOffline =\n        !hasLastSeen ||\n        now - location.lastSeen > TIMEOUT;\n\n    if (isOffline) {\n\n        location.hazardStatus = \"UNKNOWN\";\n\n        // An interruption breaks consecutive readings\n        location.highTempCount = 0;\n        if (location.fireLatched) location.hazardStatus = \"FIRE\";\n\n        updatedStates[id] = location;\n        continue;\n    }\n\n    // 2. Count each new temperature reading only once\n    let highTempCount = location.highTempCount || 0;\n\n    if (location.lastEvaluatedAt !== location.lastSeen) {\n\n        const validTemperature =\n            typeof location.temperatureC === \"number\" &&\n            Number.isFinite(location.temperatureC);\n\n        if (!validTemperature) {\n            // Invalid reading breaks consecutive readings\n            highTempCount = 0;\n\n        } else if (location.temperatureC >= TEMP_THRESHOLD) {\n            highTempCount++;\n\n        } else {\n            highTempCount = 0;\n        }\n\n        location.lastEvaluatedAt = location.lastSeen;\n    }\n\n    location.highTempCount = highTempCount;\n\n    // 3. Determine hazard status\n    // Fire has priority because it requires immediate attention\n\n    if (\n        location.smokeDetected === true ||\n        highTempCount >= 2\n    ) {\n        location.hazardStatus = \"FIRE\";\n\n    } else if (location.activeFault) {\n        location.hazardStatus = \"FAULT\";\n\n    } else {\n        location.hazardStatus = \"SAFE\";\n    }\n\n    if (location.hazardStatus === \"FIRE\") location.fireLatched = true;\n    else if (location.hazardStatus === \"SAFE\") location.fireLatched = false;\n    else if (location.fireLatched) location.hazardStatus = \"FIRE\";\n    updatedStates[id] = location;\n}\n\n// 4. Save updated states\nglobal.set(\"locationStates\", updatedStates);\n\n// 5. Send updated states\nmsg.payload = updatedStates;\n\nreturn msg;\n",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 1260,
+        "y": 140,
+        "wires": [
+            [
+                "aef42ea86e0bfc04",
+                "fa2fb6023bcb0bdb",
+                "80db8bf5907778e9"
+            ]
+        ]
+    },
+    {
+        "id": "aef42ea86e0bfc04",
+        "type": "function",
+        "z": "322b10a72e7076f4",
+        "name": "Calculate Safe Evacuation Routes",
+        "func": "\nconst states = global.get(\"locationStates\") || {};\n\n// 1. Building graph and distances (meters)\nconst graph = {\n    Exit_1: { Corridor_1: 4 },\n    Corridor_1: { Exit_1: 4, Room_B: 5 },\n    Room_B: { Corridor_1: 5, Corridor_2: 6 },\n    Corridor_2: { Room_B: 6, Room_A: 5 },\n    Room_A: { Corridor_2: 5, Corridor_3: 4 },\n    Corridor_3: { Room_A: 4, Room_C: 5 },\n    Room_C: { Corridor_3: 5, Corridor_4: 5, Corridor_5: 4 },\n    Corridor_4: { Room_C: 5, Exit_2: 4 },\n    Exit_2: { Corridor_4: 4, Corridor_6: 5 },\n    Corridor_5: { Room_C: 4, Room_D: 5 },\n    Room_D: { Corridor_5: 5, Corridor_6: 6 },\n    Corridor_6: { Room_D: 6, Exit_2: 5 }\n};\n\nconst rooms = [\n    \"Room_A\",\n    \"Room_B\",\n    \"Room_C\",\n    \"Room_D\"\n];\n\nconst exits = [\"Exit_1\", \"Exit_2\"];\n\n// 2. Check whether a room or corridor is safe\nfunction isSafe(locationId, allowUnknown) {\n    const h = states[locationId]?.hazardStatus || \"UNKNOWN\";\n    return h === \"SAFE\" || (allowUnknown && h === \"UNKNOWN\");\n}\n\n// 3. Dijkstra shortest path\nfunction findShortestPath(start , allowUnknown ) {\n\n    // The start room is allowed even if hazardous: people inside must get out.\n    // Every OTHER room/corridor on the path must be SAFE.\n\n\n    \n    const distances = {};\n    const previous = {};\n    const unvisited = new Set(Object.keys(graph));\n\n    for (const node of unvisited) {\n        distances[node] = Infinity;\n    }\n\n    distances[start] = 0;\n\n    while (unvisited.size > 0) {\n\n        let current = null;\n        let minDistance = Infinity;\n\n        for (const node of unvisited) {\n            if (distances[node] < minDistance) {\n                minDistance = distances[node];\n                current = node;\n            }\n        }\n\n        if (current === null) break;\n\n        if (exits.includes(current)) break;\n\n        unvisited.delete(current);\n\n        for (const neighbor of Object.keys(graph[current])) {\n\n            if (!unvisited.has(neighbor)) continue;\n\n            // Exits are not monitored locations\n            if (!exits.includes(neighbor) && !isSafe(neighbor, allowUnknown)) {\n                continue;\n            }\n\n            const newDistance =\n                distances[current] + graph[current][neighbor];\n\n            if (newDistance < distances[neighbor]) {\n                distances[neighbor] = newDistance;\n                previous[neighbor] = current;\n            }\n        }\n    }\n\n    // 4. Find the nearest reachable exit\n    let bestExit = null;\n    let bestDistance = Infinity;\n\n    for (const exit of exits) {\n        if (distances[exit] < bestDistance) {\n            bestDistance = distances[exit];\n            bestExit = exit;\n        }\n    }\n\n    if (bestExit === null) {\n        return null;\n    }\n\n    // 5. Reconstruct path\n    const path = [];\n    let current = bestExit;\n\n    while (current !== undefined) {\n        path.unshift(current);\n        current = previous[current];\n    }\n\n    return {\n        path: path,\n        distanceMeters: bestDistance,\n        destination: bestExit\n    };\n}\n\n// 6. Calculate routes for all rooms\nconst routes = {};\n\nfor (const room of rooms) {\n\n    const result = findShortestPath(room);\n\n    routes[room] = result\n        ? {\n            status: \"ROUTE_FOUND\",\n            startStatus: states[room]?.hazardStatus || \"UNKNOWN\",\n            ...result\n        }\n        : {\n            status: findShortestPath(room, true)\n            ? \"NO SENSOR DATA\"\n            : \"NO SAFE ROUTE AVAILABLE\",\n            path: [],\n            distanceMeters: null,\n            destination: null\n        };\n}\n\n// 7. Send results\nmsg.payload = {\n    timestamp: Date.now(),\n    routes: routes\n};\n\nreturn [msg,msg];\n",
+        "outputs": 2,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 140,
+        "y": 360,
+        "wires": [
+            [
+                "a14a341aa81763c3",
+                "a8fd2b9d0f59a34b"
+            ],
+            [
+                "b6c9082c67ab7bf4",
+                "78808b663eee1d62",
+                "80db8bf5907778e9"
+            ]
+        ]
+    },
+    {
+        "id": "4693885293b07923",
+        "type": "debug",
+        "z": "322b10a72e7076f4",
+        "name": "Alerts",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 810,
+        "y": 200,
+        "wires": []
+    },
+    {
+        "id": "a14a341aa81763c3",
+        "type": "function",
+        "z": "322b10a72e7076f4",
+        "name": "LED Command",
+        "func": "const states = global.get('locationStates') || {};\n\n// ---- wait for all zones at the start of each session ----\n// new session = data resumed after a silence of 20 s or more\nconst times = Object.values(states).map(s => s.lastSeen || 0);\nconst newest = Math.max(0, ...times);\nconst prev = context.get('newest');\nlet started = context.get('started');\nif (prev === undefined || newest - prev > 20000) started = newest;\ncontext.set('newest', newest);\ncontext.set('started', started);\n\nconst received = times.filter(t => t >= started).length;\nif (received < 10 && Date.now() - started < 60000) {\n    node.status({ text: 'waiting ' + received + '/10' });\n    return null;\n}\nnode.status({ text: 'running' });\n\nconst routes = msg.payload.routes;\nconst allRooms = Object.keys(routes);\n\n// 1) rooms with motion (if none, serve all rooms)\nlet rooms = allRooms.filter(r => states[r]?.presenceDetected === true);\nif (rooms.length === 0) rooms = allRooms;\n\n// 2) count how many room paths use each corridor\nconst onPath = r => routes[r].path.filter(n => n.startsWith('Corridor_'));\nconst count = {};\nrooms.forEach(r => onPath(r).forEach(c => count[c] = (count[c] || 0) + 1));\n\n// 3) which LEDs are on\nconst corridorLeds = {};\nfor (let i = 1; i <= 6; i++) {\n    corridorLeds['Corridor_' + i] = !!count['Corridor_' + i];\n}\n\n// 4) which of them blink: side branch that joins a shared corridor\nlet blink = Object.keys(count).filter(c => count[c] === 1 &&\n    rooms.some(r => onPath(r).includes(c) && onPath(r).some(x => count[x] > 1)));\n\n// 5) no FIRE anywhere: all LEDs off\nconst emergency = Object.values(states).some(s => s.hazardStatus === 'FIRE');\nif (!emergency) {\n    Object.keys(corridorLeds).forEach(c => corridorLeds[c] = false);\n    blink = [];\n}\n\nconst command = { corridorLeds, blink };\n\n// send only on change, or every 5 seconds\nconst text = JSON.stringify(command);\nconst now = Date.now();\nif (text === context.get('last') && now - context.get('time') < 5000) return null;\ncontext.set('last', text);\ncontext.set('time', now);\n\nmsg.payload = command;\nreturn [msg, msg, {\n    topic: \"building-map/led-status\",\n    payload: command\n}];",
+        "outputs": 3,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 540,
+        "y": 300,
+        "wires": [
+            [
+                "bed20a756ba5272a"
+            ],
+            [
+                "4de4cb8338e87bac"
+            ],
+            [
+                "80db8bf5907778e9"
+            ]
+        ]
+    },
+    {
+        "id": "4de4cb8338e87bac",
+        "type": "mqtt out",
+        "z": "322b10a72e7076f4",
+        "name": "",
+        "topic": "fire-evacuation/smart-evacuation-system/commands/exits",
+        "qos": "0",
+        "retain": "false",
+        "respTopic": "",
+        "contentType": "",
+        "userProps": "",
+        "correl": "",
+        "expiry": "",
+        "broker": "34e6a02f1d89e670",
+        "x": 1150,
+        "y": 340,
+        "wires": []
+    },
+    {
+        "id": "0010d28e7335b8bb",
+        "type": "json",
+        "z": "322b10a72e7076f4",
+        "name": "",
+        "property": "payload",
+        "action": "obj",
+        "pretty": false,
+        "x": 570,
+        "y": 80,
+        "wires": [
+            [
+                "af580c9b3b30118e"
+            ]
+        ]
+    },
+    {
+        "id": "b6c9082c67ab7bf4",
+        "type": "debug",
+        "z": "322b10a72e7076f4",
+        "name": "Path Room ",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 810,
+        "y": 520,
+        "wires": []
+    },
+    {
+        "id": "a4f429f6a0e9a2f4",
+        "type": "catch",
+        "z": "322b10a72e7076f4",
+        "name": "Catch errors",
+        "scope": null,
+        "uncaught": false,
+        "x": 210,
+        "y": 580,
+        "wires": [
+            [
+                "b9e3f33e7ee3395a"
+            ]
+        ]
+    },
+    {
+        "id": "80fd58cfeac2cd08",
+        "type": "status",
+        "z": "322b10a72e7076f4",
+        "name": "MQTT status",
+        "scope": [
+            "e48fffd8862d65f1"
+        ],
+        "x": 210,
+        "y": 640,
+        "wires": [
+            [
+                "b9e3f33e7ee3395a"
+            ]
+        ]
+    },
+    {
+        "id": "b9e3f33e7ee3395a",
+        "type": "function",
+        "z": "322b10a72e7076f4",
+        "name": "Format system error",
+        "func": "const s = msg.status;\nconst reason = msg.error ? msg.error.message : (s && s.text) || \"unknown\";\nconst source = (msg.error || s).source.name || (msg.error || s).source.type;\nconst key = source + reason;\nif (context.get(\"last\") === key) return null;   // once per change\ncontext.set(\"last\", key);\nmsg.payload = { type: msg.error ? \"FLOW_ERROR\" : \"MQTT_STATUS\", source, reason, timestamp: Date.now() };\nreturn msg;",
+        "outputs": 1,
+        "timeout": "",
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 580,
+        "y": 640,
+        "wires": [
+            [
+                "38b322d3df6d9b8a"
+            ]
+        ]
+    },
+    {
+        "id": "fa2fb6023bcb0bdb",
+        "type": "function",
+        "z": "322b10a72e7076f4",
+        "name": "Prepare Live Status Table",
+        "func": "\nconst locations = msg.payload;\n\nconst rows = Object.values(locations).map(zone => ({\n    Location: zone.locationId,\n    Status: zone.hazardStatus,\n    Connection: zone.connectionStatus,\n    Smoke: zone.smokeDetected === true ? \"Detected\" :\n        zone.smokeDetected === false ? \"Clear\" : \"Unknown\",\n    Temperature: zone.temperatureC,\n    Humidity: zone.humidity,\n    Presence: zone.presenceDetected === true ? \"Detected\" :\n        zone.presenceDetected === false ? \"Not Detected\" : \"Unknown\"\n}));\n\nmsg.payload = rows;\nreturn msg;\n",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 1750,
+        "y": 140,
+        "wires": [
+            [
+                "100a5427a76af402"
+            ]
+        ]
+    },
+    {
+        "id": "78808b663eee1d62",
+        "type": "function",
+        "z": "322b10a72e7076f4",
+        "name": "Prepare Evacuation Routes Table",
+        "func": "const routes = msg.payload.routes;\n\nconst rows = Object.entries(routes).map(([room, route]) => ({\n    Room: room,\n    Status: route.status,\n    StartStatus: route.startStatus,\n    Path: Array.isArray(route.path) ? route.path.join(\" → \") : \"No route\",\n    Distance: route.distanceMeters !== null\n        ? route.distanceMeters + \" m\"\n        : \"N/A\",\n    Destination: route.destination || \"None\"\n}));\n\nmsg.payload = rows;\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 880,
+        "y": 580,
+        "wires": [
+            [
+                "4d47b0d8a87a1036"
+            ]
+        ]
+    },
+    {
+        "id": "38b322d3df6d9b8a",
+        "type": "function",
+        "z": "322b10a72e7076f4",
+        "name": "Prepare Alerts Table",
+        "func": "const alert = msg.payload;\n\nif (!alert || typeof alert !== \"object\") {\n    return null;\n}\n\nconst timestamp = alert.timestamp\n    ? new Date(alert.timestamp).toLocaleString()\n    : \"Unknown\";\n\nlet type = alert.type || \"UNKNOWN\";\n\nlet description = alert.reason || \"No description\";\n\nlet location = alert.locationId || alert.source || \"System\";\n\nlet status = alert.status || \"INFO\";\n\nlet severity = \"INFO\";\n\nif (type === \"MAINTENANCE_ALERT\") {\n    severity = \"MAINTENANCE\";\n} else if (type === \"CONNECTION_ALERT\") {\n    severity = \"CONNECTION\";\n} else if (type === \"FLOW_ERROR\") {\n    severity = \"ERROR\";\n} else if (type === \"MQTT_STATUS\") {\n    severity = \"SYSTEM\";\n}\n\nmsg.payload = [{\n    Time: timestamp,\n    Type: type,\n    Location: location,\n    Status: status,\n    Severity: severity,\n    Description: description\n}];\n\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 1480,
+        "y": 260,
+        "wires": [
+            [
+                "cf3e06c40a89640e"
+            ]
+        ]
+    },
+    {
+        "id": "4810c5d18f2f8254",
+        "type": "ui-text",
+        "z": "322b10a72e7076f4",
+        "group": "c186e65a3cf90b08",
+        "order": 2,
+        "width": 0,
+        "height": 0,
+        "name": "",
+        "label": "Smart Building - Live Evacuation Map",
+        "format": "{{msg.payload}}",
+        "layout": "row-spread",
+        "style": false,
+        "font": "",
+        "fontSize": 16,
+        "color": "#717171",
+        "wrapText": false,
+        "className": "",
+        "value": "payload",
+        "valueType": "msg",
+        "x": 1090,
+        "y": 920,
+        "wires": []
+    },
+    {
+        "id": "100a5427a76af402",
+        "type": "ui-table",
+        "z": "322b10a72e7076f4",
+        "group": "da6b49cd8a195cba",
+        "name": "Live Zone Status",
+        "label": "Live Room & Corridor Status",
+        "order": 1,
+        "width": 0,
+        "height": 0,
+        "maxrows": 0,
+        "passthru": false,
+        "autocols": true,
+        "showSearch": true,
+        "deselect": true,
+        "selectionType": "none",
+        "columns": [],
+        "mobileBreakpoint": "sm",
+        "mobileBreakpointType": "defaults",
+        "action": "replace",
+        "uniqueKey": "",
+        "className": "",
+        "x": 2170,
+        "y": 140,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "4d47b0d8a87a1036",
+        "type": "ui-table",
+        "z": "322b10a72e7076f4",
+        "group": "f2a80c4168717584",
+        "name": "Evacuation Routes",
+        "label": "Recommended Evacuation Routes",
+        "order": 1,
+        "width": 0,
+        "height": 0,
+        "maxrows": 0,
+        "passthru": false,
+        "autocols": true,
+        "showSearch": true,
+        "deselect": true,
+        "selectionType": "none",
+        "columns": [],
+        "mobileBreakpoint": "sm",
+        "mobileBreakpointType": "defaults",
+        "action": "replace",
+        "uniqueKey": "",
+        "className": "",
+        "x": 1210,
+        "y": 580,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "cf3e06c40a89640e",
+        "type": "ui-table",
+        "z": "322b10a72e7076f4",
+        "group": "239611b850e69d61",
+        "name": "Alerts Table",
+        "label": "",
+        "order": 1,
+        "width": 0,
+        "height": 0,
+        "maxrows": "",
+        "passthru": false,
+        "autocols": true,
+        "showSearch": true,
+        "deselect": true,
+        "selectionType": "none",
+        "columns": [],
+        "mobileBreakpoint": "sm",
+        "mobileBreakpointType": "defaults",
+        "action": "replace",
+        "uniqueKey": "",
+        "className": "",
+        "x": 1790,
+        "y": 260,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "17771f33ab3269aa",
+        "type": "ui-template",
+        "z": "322b10a72e7076f4",
+        "group": "c186e65a3cf90b08",
+        "page": "",
+        "ui": "",
+        "name": "Building Evacuation Map",
+        "order": 1,
+        "width": 0,
+        "height": 0,
+        "head": "",
+        "format": "\n<template>\n  <div class=\"evac-map\">\n\n    <div class=\"map-header\">\n      <div>\n        <div class=\"eyebrow\">EMERGENCY MANAGEMENT</div>\n        <div class=\"map-title\">Building Evacuation Map</div>\n        <div class=\"map-subtitle\">Live building status and evacuation guidance</div>\n      </div>\n\n      <div class=\"live-indicator\">\n        <span class=\"live-dot\"></span>\n        LIVE MONITORING\n      </div>\n    </div>\n\n    <!-- MAP LEGEND -->\n    <div class=\"map-legend\">\n\n      <strong>ROOM STATUS</strong>\n      <span><i class=\"legend-box safe\"></i> SAFE</span>\n      <span><i class=\"legend-box fire\"></i> FIRE</span>\n      <span><i class=\"legend-box fault\"></i> FAULT</span>\n      <span><i class=\"legend-box unknown\"></i> UNKNOWN</span>\n\n      <span class=\"legend-divider\"></span>\n\n      <strong>CORRIDOR STATUS</strong>\n      <span><i class=\"corridor-legend off\"></i> LED OFF</span>\n      <span><i class=\"corridor-legend steady\"></i> LED ON</span>\n      <span><i class=\"corridor-legend blinking\"></i> LED BLINKING</span>\n      <span><i class=\"corridor-legend fire-line\"></i> FIRE</span>\n\n      <span class=\"legend-divider\"></span>\n\n      <span><i class=\"person-dot\"></i> Motion detected</span>\n    </div>\n\n    <!-- BUILDING MAP -->\n    <svg class=\"building-svg\"\n         viewBox=\"0 0 760 520\"\n         xmlns=\"http://www.w3.org/2000/svg\">\n\n      <defs>\n        <filter id=\"roomShadow\" x=\"-20%\" y=\"-20%\" width=\"140%\" height=\"140%\">\n          <feDropShadow dx=\"0\" dy=\"3\" stdDeviation=\"3\"\n                        flood-opacity=\"0.12\"/>\n        </filter>\n      </defs>\n\n      <!-- CORRIDORS -->\n      <g class=\"corridors\">\n\n        <path d=\"M115 110 H202\"\n              class=\"corridor\"\n              :class=\"corridorClass('Corridor_1')\"/>\n\n        <path d=\"M250 155 V245\"\n              class=\"corridor\"\n              :class=\"corridorClass('Corridor_2')\"/>\n\n        <path d=\"M298 290 H452\"\n              class=\"corridor\"\n              :class=\"corridorClass('Corridor_3')\"/>\n\n        <path d=\"M540 270 Q590 250 675 350\"\n              class=\"corridor\"\n              :class=\"corridorClass('Corridor_4')\"/>\n\n        <path d=\"M500 338 V402\"\n              class=\"corridor\"\n              :class=\"corridorClass('Corridor_5')\"/>\n\n        <path d=\"M540 435 Q600 455 675 390\"\n              class=\"corridor\"\n              :class=\"corridorClass('Corridor_6')\"/>\n\n      </g>\n\n      <!-- CORRIDOR LABELS -->\n      <g class=\"corridor-labels\">\n        <text x=\"155\" y=\"99\">C1</text>\n        <text x=\"263\" y=\"205\">C2</text>\n        <text x=\"375\" y=\"280\">C3</text>\n        <text x=\"610\" y=\"285\">C4</text>\n        <text x=\"513\" y=\"375\">C5</text>\n        <text x=\"610\" y=\"454\">C6</text>\n      </g>\n\n      <!-- EXIT 1 -->\n      <g>\n        <rect x=\"15\" y=\"55\"\n              width=\"100\" height=\"55\"\n              rx=\"9\" class=\"exit-box\"/>\n\n        <text x=\"65\" y=\"78\"\n              class=\"exit-title\"\n              text-anchor=\"middle\">EXIT 1</text>\n\n        <text x=\"65\" y=\"95\"\n              class=\"exit-subtitle\"\n              text-anchor=\"middle\">SAFE EXIT</text>\n      </g>\n\n      <!-- EXIT 2 -->\n      <g>\n        <rect x=\"675\" y=\"345\"\n              width=\"75\" height=\"55\"\n              rx=\"9\" class=\"exit-box\"/>\n\n        <text x=\"712\" y=\"368\"\n              class=\"exit-title\"\n              text-anchor=\"middle\">EXIT 2</text>\n\n        <text x=\"712\" y=\"385\"\n              class=\"exit-subtitle\"\n              text-anchor=\"middle\">SAFE EXIT</text>\n      </g>\n\n      <!-- ROOM B -->\n      <g filter=\"url(#roomShadow)\">\n        <rect x=\"202\" y=\"65\"\n              width=\"96\" height=\"90\"\n              rx=\"12\"\n              :class=\"roomClass('Room_B')\"/>\n\n        <text x=\"250\" y=\"91\"\n              class=\"room-name\"\n              text-anchor=\"middle\">ROOM B</text>\n\n        <text x=\"250\" y=\"112\"\n              class=\"room-status\"\n              text-anchor=\"middle\">\n          {{ roomStatus('Room_B') }}\n        </text>\n\n        <text x=\"250\" y=\"133\"\n              class=\"presence-text\"\n              text-anchor=\"middle\">\n          {{ presenceText('Room_B') }}\n        </text>\n      </g>\n\n      <!-- ROOM A -->\n      <g filter=\"url(#roomShadow)\">\n        <rect x=\"202\" y=\"245\"\n              width=\"96\" height=\"90\"\n              rx=\"12\"\n              :class=\"roomClass('Room_A')\"/>\n\n        <text x=\"250\" y=\"271\"\n              class=\"room-name\"\n              text-anchor=\"middle\">ROOM A</text>\n\n        <text x=\"250\" y=\"292\"\n              class=\"room-status\"\n              text-anchor=\"middle\">\n          {{ roomStatus('Room_A') }}\n        </text>\n\n        <text x=\"250\" y=\"313\"\n              class=\"presence-text\"\n              text-anchor=\"middle\">\n          {{ presenceText('Room_A') }}\n        </text>\n      </g>\n\n      <!-- ROOM C -->\n      <g filter=\"url(#roomShadow)\">\n        <rect x=\"452\" y=\"245\"\n              width=\"88\" height=\"93\"\n              rx=\"12\"\n              :class=\"roomClass('Room_C')\"/>\n\n        <text x=\"496\" y=\"271\"\n              class=\"room-name\"\n              text-anchor=\"middle\">ROOM C</text>\n\n        <text x=\"496\" y=\"292\"\n              class=\"room-status\"\n              text-anchor=\"middle\">\n          {{ roomStatus('Room_C') }}\n        </text>\n\n        <text x=\"496\" y=\"313\"\n              class=\"presence-text\"\n              text-anchor=\"middle\">\n          {{ presenceText('Room_C') }}\n        </text>\n      </g>\n\n      <!-- ROOM D -->\n      <g filter=\"url(#roomShadow)\">\n        <rect x=\"452\" y=\"402\"\n              width=\"88\" height=\"75\"\n              rx=\"12\"\n              :class=\"roomClass('Room_D')\"/>\n\n        <text x=\"496\" y=\"426\"\n              class=\"room-name\"\n              text-anchor=\"middle\">ROOM D</text>\n\n        <text x=\"496\" y=\"447\"\n              class=\"room-status\"\n              text-anchor=\"middle\">\n          {{ roomStatus('Room_D') }}\n        </text>\n\n        <text x=\"496\" y=\"466\"\n              class=\"presence-text\"\n              text-anchor=\"middle\">\n          {{ presenceText('Room_D') }}\n        </text>\n      </g>\n\n    </svg>\n\n    <div class=\"map-footer\">\n      <span>Room colors represent the latest received hazard status.</span>\n      <span>Motion detection indicates possible presence, not people count.</span>\n    </div>\n\n  </div>\n</template>\n\n<script>\nexport default {\n  data() {\n    return {\n      mapData: {}\n    }\n  },\n\n  watch: {\n    msg: {\n      handler(newMsg) {\n        if (newMsg && newMsg.payload) {\n          this.mapData = newMsg.payload;\n        }\n      },\n      deep: true\n    }\n  },\n\n  methods: {\n\n    // ROOM STATUS\n    roomStatus(room) {\n      return this.mapData[room]?.status || 'UNKNOWN';\n    },\n\n    roomClass(room) {\n      const status = this.roomStatus(room);\n\n      if (status === 'SAFE') return 'room-box safe-room';\n      if (status === 'FIRE') return 'room-box fire-room';\n      if (status === 'FAULT') return 'room-box fault-room';\n\n      return 'room-box unknown-room';\n    },\n\n    // PRESENCE INDICATOR\n    presenceText(room) {\n      const presence = this.mapData[room]?.presence;\n\n      if (presence === 'DETECTED') return 'MOTION DETECTED';\n      if (presence === 'NO_MOTION') return 'NO MOTION';\n\n      return 'PRESENCE UNKNOWN';\n    },\n\n    // CORRIDOR STATUS\n    corridorClass(corridor) {\n\n      const fire =\n        Array.isArray(this.mapData.fireCorridors) &&\n        this.mapData.fireCorridors.includes(corridor);\n\n      const blinking =\n        Array.isArray(this.mapData.blinkingCorridors) &&\n        this.mapData.blinkingCorridors.includes(corridor);\n\n      const active =\n        Array.isArray(this.mapData.activeCorridors) &&\n        this.mapData.activeCorridors.includes(corridor);\n\n      if (fire) return 'corridor-fire';\n      if (blinking) return 'corridor-blinking';\n      if (active) return 'corridor-active';\n\n      return 'corridor-off';\n    }\n\n  }\n}\n</script>\n\n<style>\n\n.evac-map {\n  width: 100%;\n  padding: 18px;\n  box-sizing: border-box;\n  border-radius: 14px;\n  background: #ffffff;\n  color: #1e293b;\n  font-family: Arial, sans-serif;\n}\n\n/* HEADER */\n\n.map-header {\n  display: flex;\n  justify-content: space-between;\n  align-items: center;\n  gap: 12px;\n  margin-bottom: 16px;\n}\n\n.eyebrow {\n  color: #64748b;\n  font-size: 11px;\n  font-weight: 700;\n  letter-spacing: 2px;\n}\n\n.map-title {\n  font-size: 23px;\n  font-weight: 800;\n  margin-top: 5px;\n}\n\n.map-subtitle {\n  color: #64748b;\n  font-size: 12px;\n  margin-top: 5px;\n}\n\n.live-indicator {\n  display: flex;\n  align-items: center;\n  gap: 7px;\n  color: #15803d;\n  font-size: 11px;\n  font-weight: 700;\n  white-space: nowrap;\n}\n\n.live-dot {\n  width: 9px;\n  height: 9px;\n  border-radius: 50%;\n  background: #22c55e;\n}\n\n/* LEGEND */\n\n.map-legend {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 14px;\n  padding: 12px;\n  background: #f8fafc;\n  border-radius: 8px;\n  font-size: 11px;\n  color: #475569;\n}\n\n.map-legend span {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n}\n\n.map-legend strong {\n  font-size: 10px;\n  color: #334155;\n}\n\n.legend-box {\n  display: inline-block;\n  width: 11px;\n  height: 11px;\n  border-radius: 3px;\n}\n\n.safe {\n  background: #dcfce7;\n}\n\n.fire {\n  background: #fee2e2;\n}\n\n.fault {\n  background: #ffedd5;\n}\n\n.unknown {\n  background: #e2e8f0;\n}\n\n.person-dot {\n  width: 9px;\n  height: 9px;\n  border-radius: 50%;\n  background: #2563eb;\n}\n\n.legend-divider {\n  width: 100%;\n  height: 1px;\n  background: #e2e8f0;\n}\n\n.corridor-legend {\n  display: inline-block;\n  width: 22px;\n  height: 7px;\n  border-radius: 4px;\n}\n\n.corridor-legend.off {\n  background: #94a3b8;\n}\n\n.corridor-legend.steady {\n  background: #16a34a;\n}\n\n.corridor-legend.blinking {\n  background: repeating-linear-gradient(\n    to right,\n    #16a34a 0 7px,\n    transparent 7px 11px\n  );\n}\n\n.corridor-legend.fire-line {\n  background: #dc2626;\n}\n\n/* MAP */\n\n.building-svg {\n  display: block;\n  width: 100%;\n  height: auto;\n  max-height: 560px;\n  margin: 12px auto;\n}\n\n/* CORRIDORS */\n\n.corridor {\n  fill: none;\n  stroke-width: 12;\n  stroke-linecap: round;\n  transition: stroke 0.3s ease;\n}\n\n.corridor-off {\n  stroke: #94a3b8;\n}\n\n.corridor-active {\n  stroke: #16a34a;\n}\n\n.corridor-blinking {\n  stroke: #16a34a;\n  stroke-dasharray: 12 7;\n  animation: corridorBlink 0.7s linear infinite;\n}\n\n.corridor-fire {\n  stroke: #dc2626;\n}\n\n@keyframes corridorBlink {\n  from {\n    stroke-dashoffset: 0;\n  }\n\n  to {\n    stroke-dashoffset: -38;\n  }\n}\n\n.corridor-labels text {\n  fill: #64748b;\n  font-size: 11px;\n  font-weight: 700;\n}\n\n/* ROOMS */\n\n.room-box {\n  stroke-width: 2;\n  transition: fill 0.3s ease, stroke 0.3s ease;\n}\n\n.safe-room {\n  fill: #dcfce7;\n  stroke: #16a34a;\n}\n\n.fire-room {\n  fill: #fee2e2;\n  stroke: #dc2626;\n}\n\n.fault-room {\n  fill: #ffedd5;\n  stroke: #ea580c;\n}\n\n.unknown-room {\n  fill: #e2e8f0;\n  stroke: #64748b;\n}\n\n.room-name {\n  fill: #1e293b;\n  font-size: 14px;\n  font-weight: 800;\n}\n\n.room-status {\n  fill: #334155;\n  font-size: 11px;\n  font-weight: 800;\n}\n\n.presence-text {\n  fill: #475569;\n  font-size: 8px;\n  font-weight: 700;\n}\n\n/* EXITS */\n\n.exit-box {\n  fill: #dcfce7;\n  stroke: #16a34a;\n  stroke-width: 2;\n}\n\n.exit-title {\n  fill: #166534;\n  font-size: 13px;\n  font-weight: 800;\n}\n\n.exit-subtitle {\n  fill: #15803d;\n  font-size: 9px;\n  font-weight: 700;\n}\n\n/* FOOTER */\n\n.map-footer {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: space-between;\n  gap: 8px;\n  padding-top: 12px;\n  border-top: 1px solid #e2e8f0;\n  color: #64748b;\n  font-size: 10px;\n}\n\n</style>\n",
+        "noerr": 0,
+        "storeOutMessages": true,
+        "passthru": true,
+        "resendOnRefresh": true,
+        "templateScope": "local",
+        "className": "",
+        "x": 1790,
+        "y": 420,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "a8fd2b9d0f59a34b",
+        "type": "function",
+        "z": "322b10a72e7076f4",
+        "name": "ThingSpeak",
+        "func": "const KEYS = { rooms: '2D9KMLJRK6RG23MA', corTemp: '6UQCWWGLPVDKG5WO', corSmoke: 'EXF7RNUJBBV5KWKE'};\n\n// send every 20 seconds\nconst now = Date.now();\nif (now - (context.get('last') || 0) < 20000) return null;\n\nconst s = global.get('locationStates') || {};\nconst rooms = ['Room_A','Room_B','Room_C','Room_D'];\nconst cors = [1,2,3,4,5,6].map(i => 'Corridor_' + i);\nconst on = id => s[id]?.connectionStatus === 'ONLINE';\nif (![...rooms, ...cors].some(on)) return null;\ncontext.set('last', now);\n\nconst temp = id => on(id) ? s[id].temperatureC ?? '' : '';\nconst smoke = id => !on(id) || s[id].smokeDetected == null ? '' : Number(s[id].smokeDetected);\n\nconst send = (key, fields) => ({\n    url: 'https://api.thingspeak.com/update?api_key=' + key + '&'\n        + fields.map((v, i) => `field${i + 1}=${v}`).join('&')\n});\n\nreturn [[\n    send(KEYS.rooms, [...rooms.map(temp), ...rooms.map(smoke)]),\n    send(KEYS.corTemp, cors.map(temp)),\n    send(KEYS.corSmoke, cors.map(smoke))\n]];",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 410,
+        "y": 360,
+        "wires": [
+            [
+                "6110d1aeb216934b"
+            ]
+        ]
+    },
+    {
+        "id": "6110d1aeb216934b",
+        "type": "http request",
+        "z": "322b10a72e7076f4",
+        "name": "",
+        "method": "GET",
+        "ret": "txt",
+        "paytoqs": "ignore",
+        "url": "",
+        "tls": "",
+        "persist": false,
+        "proxy": "",
+        "insecureHTTPParser": false,
+        "authType": "",
+        "senderr": false,
+        "headers": [],
+        "x": 570,
+        "y": 360,
+        "wires": [
+            [
+                "779310b77038ef62"
+            ]
+        ]
+    },
+    {
+        "id": "779310b77038ef62",
+        "type": "debug",
+        "z": "322b10a72e7076f4",
+        "name": "ThingSpeak Status",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 770,
+        "y": 360,
+        "wires": []
+    },
+    {
+        "id": "80db8bf5907778e9",
+        "type": "function",
+        "z": "322b10a72e7076f4",
+        "name": "Prepare Building Map Data",
+        "func": "\nlet locations = context.get(\"mapLocations\") || {};\nlet routes = context.get(\"mapRoutes\") || {};\nlet ledCommand = context.get(\"mapLedCommand\") || {};\n\nconst payload = msg.payload;\n\nif (!payload || typeof payload !== \"object\") {\n    return null;\n}\n\n// Receive LED commands\nif (\n    payload.corridorLeds &&\n    typeof payload.corridorLeds === \"object\"\n) {\n    ledCommand = payload;\n    context.set(\"mapLedCommand\", ledCommand);\n}\n\n// Receive calculated routes\nelse if (payload.routes && typeof payload.routes === \"object\") {\n    routes = payload.routes;\n    context.set(\"mapRoutes\", routes);\n}\n\n// Receive zone states\nelse {\n    locations = payload;\n    context.set(\"mapLocations\", locations);\n}\n\n// Prepare room data\nconst mapData = {};\n\nfor (const [id, zone] of Object.entries(locations)) {\n    mapData[id] = {\n        status: zone.hazardStatus || \"UNKNOWN\",\n        connection: zone.connectionStatus || \"UNKNOWN\",\n        presence: zone.presenceDetected === true\n            ? \"DETECTED\"\n            : zone.presenceDetected === false\n                ? \"NO_MOTION\"\n                : \"UNKNOWN\"\n    };\n}\n\n// Select rooms using the same route selection logic\nconst allRooms = Object.keys(routes);\n\nlet selectedRooms = allRooms.filter(room =>\n    locations[room]?.presenceDetected === true\n);\n\nif (selectedRooms.length === 0) {\n    selectedRooms = allRooms;\n}\n\n// Prepare active corridors from LED command\nconst activeCorridors = Object.keys(ledCommand.corridorLeds || {})\n    .filter(corridor => ledCommand.corridorLeds[corridor] === true);\n\n// Prepare blinking corridors\nconst blinkingCorridors = Array.isArray(ledCommand.blink)\n    ? ledCommand.blink\n    : [];\n\n// Prepare fire corridors\nconst fireCorridors = Object.keys(locations).filter(id =>\n    id.startsWith(\"Corridor_\") &&\n    locations[id].hazardStatus === \"FIRE\"\n);\n\nmapData.activeCorridors = activeCorridors;\nmapData.blinkingCorridors = blinkingCorridors;\nmapData.fireCorridors = fireCorridors;\n\nmsg.payload = mapData;\n\nreturn msg;\n",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 1520,
+        "y": 420,
+        "wires": [
+            [
+                "17771f33ab3269aa"
+            ]
+        ]
+    },
+    {
+        "id": "34e6a02f1d89e670",
+        "type": "mqtt-broker",
+        "name": "Project ",
+        "broker": "broker.emqx.io",
+        "port": 1883,
+        "clientid": "NodeRED_Evacuation_01",
+        "autoConnect": true,
+        "usetls": false,
+        "protocolVersion": 4,
+        "keepalive": 60,
+        "cleansession": true,
+        "autoUnsubscribe": true,
+        "birthTopic": "",
+        "birthQos": "0",
+        "birthRetain": "false",
+        "birthPayload": "",
+        "birthMsg": {},
+        "closeTopic": "",
+        "closeQos": "0",
+        "closeRetain": "false",
+        "closePayload": "",
+        "closeMsg": {},
+        "willTopic": "",
+        "willQos": "0",
+        "willRetain": "false",
+        "willPayload": "",
+        "willMsg": {},
+        "userProps": "",
+        "sessionExpiry": ""
+    },
+    {
+        "id": "c186e65a3cf90b08",
+        "type": "ui-group",
+        "name": "Building Map",
+        "page": "773dffb1c728d7b8",
+        "width": "12",
+        "height": 1,
+        "order": 1,
+        "showTitle": true,
+        "className": "",
+        "visible": "true",
+        "disabled": "false",
+        "groupType": "default",
+        "keepLoaded": false,
+        "tab": ""
+    },
+    {
+        "id": "da6b49cd8a195cba",
+        "type": "ui-group",
+        "name": "Live Status",
+        "page": "773dffb1c728d7b8",
+        "width": 6,
+        "height": 1,
+        "order": 2,
+        "showTitle": true,
+        "className": "",
+        "visible": "true",
+        "disabled": "false",
+        "groupType": "default",
+        "keepLoaded": false,
+        "tab": ""
+    },
+    {
+        "id": "f2a80c4168717584",
+        "type": "ui-group",
+        "name": "Evacuation Routes",
+        "page": "773dffb1c728d7b8",
+        "width": 6,
+        "height": 1,
+        "order": 3,
+        "showTitle": true,
+        "className": "",
+        "visible": "true",
+        "disabled": "false",
+        "groupType": "default",
+        "keepLoaded": false,
+        "tab": ""
+    },
+    {
+        "id": "239611b850e69d61",
+        "type": "ui-group",
+        "name": "Alerts & Maintenance",
+        "page": "773dffb1c728d7b8",
+        "width": 6,
+        "height": 1,
+        "order": 4,
+        "showTitle": true,
+        "className": "",
+        "visible": "true",
+        "disabled": "false",
+        "groupType": "default",
+        "keepLoaded": false,
+        "tab": ""
+    },
+    {
+        "id": "773dffb1c728d7b8",
+        "type": "ui-page",
+        "name": "Fire Evacuation System",
+        "ui": "3eadb1fc54f0a973",
+        "path": "/page1",
+        "icon": "home",
+        "layout": "grid",
+        "theme": "efc08249ca1c33d8",
+        "breakpoints": [
+            {
+                "name": "Default",
+                "px": "0",
+                "cols": "3"
+            },
+            {
+                "name": "Tablet",
+                "px": "576",
+                "cols": "6"
+            },
+            {
+                "name": "Small Desktop",
+                "px": "768",
+                "cols": "9"
+            },
+            {
+                "name": "Desktop",
+                "px": "1024",
+                "cols": "12"
+            }
+        ],
+        "tabs": [],
+        "untabbedGroups": "tabs",
+        "order": 1,
+        "className": "",
+        "visible": "true",
+        "disabled": "false"
+    },
+    {
+        "id": "3eadb1fc54f0a973",
+        "type": "ui-base",
+        "name": "My Dashboard",
+        "path": "/dashboard",
+        "appIcon": "",
+        "includeClientData": true,
+        "acceptsClientConfig": [
+            "ui-notification",
+            "ui-control"
+        ],
+        "showPathInSidebar": false,
+        "headerContent": "page",
+        "navigationStyle": "default",
+        "titleBarStyle": "default",
+        "showReconnectNotification": true,
+        "notificationDisplayTime": 1,
+        "showDisconnectNotification": true,
+        "allowInstall": false,
+        "allowDebugView": true
+    },
+    {
+        "id": "efc08249ca1c33d8",
+        "type": "ui-theme",
+        "name": "Default Theme",
+        "colors": {
+            "surface": "#fcfcfd",
+            "primary": "#0d74ce",
+            "bgPage": "#f9f9fb",
+            "groupBg": "#ffffff",
+            "groupOutline": "#d9d9e0"
+        },
+        "sizes": {
+            "density": "default",
+            "pagePadding": "12px",
+            "groupGap": "12px",
+            "groupBorderRadius": "4px",
+            "widgetGap": "12px"
+        }
+    },
+    {
+        "id": "5ab8239233238c9c",
+        "type": "global-config",
+        "env": [],
+        "modules": {
+            "@flowfuse/node-red-dashboard": "1.41.0"
+        }
+    }
+]
